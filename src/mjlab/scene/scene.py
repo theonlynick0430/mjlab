@@ -205,6 +205,43 @@ class Scene:
     for sensor in self._sensors.values():
       sensor.reset(env_ids)
 
+  def reset_to_default(self, env_ids: torch.Tensor | None = None) -> None:
+    """Write every entity's default state to the simulation.
+
+    For floating-base entities: Resets root state (position, orientation, velocities).
+    For fixed-base mocap entities: Resets mocap pose.
+    For all articulated entities: Resets joint positions and velocities.
+
+    Positions are offset by ``env_origins``. ``env_ids=None`` means all
+    environments.
+    """
+    if env_ids is None:
+      env_ids = torch.arange(self.num_envs, device=self._device, dtype=torch.int)
+    origins = self.env_origins[env_ids]
+
+    for entity in self._entities.values():
+      if not isinstance(entity, Entity):
+        continue
+
+      # Reset root/mocap pose.
+      if entity.is_fixed_base and entity.is_mocap:
+        default_root_state = entity.data.default_root_state[env_ids]
+        mocap_pose = default_root_state[:, 0:7].clone()
+        mocap_pose[:, 0:3] += origins
+        entity.write_mocap_pose_to_sim(mocap_pose, env_ids=env_ids)
+      elif not entity.is_fixed_base:
+        default_root_state = entity.data.default_root_state[env_ids].clone()
+        default_root_state[:, 0:3] += origins
+        entity.write_root_state_to_sim(default_root_state, env_ids=env_ids)
+
+      # Reset joint state for articulated entities.
+      if entity.is_articulated:
+        entity.write_joint_state_to_sim(
+          entity.data.default_joint_pos[env_ids].clone(),
+          entity.data.default_joint_vel[env_ids].clone(),
+          env_ids=env_ids,
+        )
+
   def update(self, dt: float) -> None:
     for ent in self._entities.values():
       ent.update(dt)

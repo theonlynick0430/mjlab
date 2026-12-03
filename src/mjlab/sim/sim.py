@@ -184,10 +184,22 @@ class SimulationCfg:
   If None, use the MuJoCo Warp default."""
   ls_parallel: bool | None = None
   """Deprecated and ignored. Parallel linesearch was removed in MuJoCo Warp 3.10."""
+  split_step: bool = False
+  """Run ``step()`` as ``step2`` followed by ``step1`` instead of MuJoCo's
+  ``step1`` then ``step2``.
+
+  A plain step leaves the derived quantities (body and site poses, mass matrix,
+  ``qfrc_bias``, ...) describing the state before integration: one step older
+  than ``qpos`` / ``qvel``. With ``split_step`` they match ``qpos`` / ``qvel``
+  after ``reset()`` + ``forward()`` and after every ``step()``, so a model-based
+  torque controller running between steps reads current dynamics. The physics
+  is the same. Not compatible with the RK4 integrator."""
   mujoco: MujocoCfg = field(default_factory=MujocoCfg)
   nan_guard: NanGuardCfg = field(default_factory=NanGuardCfg)
 
   def __post_init__(self) -> None:
+    if self.split_step and self.mujoco.integrator == "rk4":
+      raise ValueError("split_step is not compatible with the RK4 integrator.")
     if self.ls_parallel is not None:
       warnings.warn(
         "SimulationCfg.ls_parallel is deprecated and ignored; parallel "
@@ -374,14 +386,23 @@ class Simulation:
     On CUDA devices without memory pools, this is a no-op.
     """
     self.step_graph = None
+    self.step1_graph = None
+    self.step2_graph = None
     self.forward_graph = None
     self.reset_graph = None
     self.sense_graph = None
     if self.use_cuda_graph:
       with _suspend_gc(), wp.ScopedDevice(self.wp_device):
         with wp.ScopedCapture() as capture:
-          mjwarp.step(self.wp_model, self.wp_data)
+          self._step_kernel()
         self.step_graph = capture.graph
+        if self.cfg.split_step:
+          with wp.ScopedCapture() as capture:
+            mjwarp.step1(self.wp_model, self.wp_data)
+          self.step1_graph = capture.graph
+          with wp.ScopedCapture() as capture:
+            mjwarp.step2(self.wp_model, self.wp_data)
+          self.step2_graph = capture.graph
         with wp.ScopedCapture() as capture:
           mjwarp.forward(self.wp_model, self.wp_data)
         self.forward_graph = capture.graph
@@ -502,12 +523,43 @@ class Simulation:
     self._notify_data_changed()
 
   def step(self) -> None:
+    """Advance the simulation by one timestep.
+
+    With ``SimulationCfg.split_step`` this is ``step2`` then ``step1``, which
+    leaves the derived quantities matching the new ``qpos`` / ``qvel``.
+    """
     with wp.ScopedDevice(self.wp_device):
       with self.nan_guard.watch(self.data):
         if self.use_cuda_graph and self.step_graph is not None:
           wp.capture_launch(self.step_graph)
         else:
-          mjwarp.step(self.wp_model, self.wp_data)
+          self._step_kernel()
+    self._notify_data_changed()
+
+  def step1(self) -> None:
+    """First half of a step: everything that depends on ``qpos`` / ``qvel``
+    (kinematics, mass matrix, ``qfrc_bias``, collisions, ...). No integration.
+    """
+    with wp.ScopedDevice(self.wp_device):
+      if self.use_cuda_graph and self.step1_graph is not None:
+        wp.capture_launch(self.step1_graph)
+      else:
+        mjwarp.step1(self.wp_model, self.wp_data)
+    self._notify_data_changed()
+
+  def step2(self) -> None:
+    """Second half of a step: actuation from ``ctrl``, constraint solve and
+    integration. Needs the state ``step1()`` or ``forward()`` left behind.
+
+    Between ``step2()`` and the next ``step1()`` the forces of the step
+    (``qacc``, ``qfrc_actuator``, ...) can be read.
+    """
+    with wp.ScopedDevice(self.wp_device):
+      with self.nan_guard.watch(self.data):
+        if self.use_cuda_graph and self.step2_graph is not None:
+          wp.capture_launch(self.step2_graph)
+        else:
+          mjwarp.step2(self.wp_model, self.wp_data)
     self._notify_data_changed()
 
   def reset(self, env_ids: torch.Tensor | None = None) -> None:
@@ -563,6 +615,14 @@ class Simulation:
   def _notify_data_changed(self) -> None:
     for fn in self._data_listeners:
       fn()
+
+  def _step_kernel(self) -> None:
+    """GPU kernel sequence for one step (captured in step_graph)."""
+    if self.cfg.split_step:
+      mjwarp.step2(self.wp_model, self.wp_data)
+      mjwarp.step1(self.wp_model, self.wp_data)
+    else:
+      mjwarp.step(self.wp_model, self.wp_data)
 
   def _sense_kernel(self) -> None:
     """GPU kernel sequence for sensing (captured in sense_graph)."""

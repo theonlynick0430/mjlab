@@ -206,3 +206,81 @@ def test_xpos_matches_qpos_after_forward(robot_xml, device):
   sim.forward()
   xpos_fresh = sim.data.xpos[:, 1].clone()
   torch.testing.assert_close(xpos_fresh, qpos_pos, atol=1e-5, rtol=0)
+
+
+def test_split_step_keeps_derived_quantities_current(robot_xml, device):
+  """With split_step, xpos matches qpos after every step (no forward() needed)."""
+  model = mujoco.MjModel.from_xml_string(robot_xml)
+  cfg = SimulationCfg(split_step=True, mujoco=MujocoCfg(timestep=0.01))
+  sim = Simulation(num_envs=2, cfg=cfg, model=model, device=device)
+  sim.forward()
+
+  for _ in range(50):
+    sim.step()
+
+  torch.testing.assert_close(
+    sim.data.xpos[:, 1], sim.data.qpos[:, :3], atol=1e-5, rtol=0
+  )
+
+
+def test_split_step_is_the_same_physics(robot_xml, device):
+  """split_step, explicit step2 + step1, and a plain step integrate identically."""
+  model = mujoco.MjModel.from_xml_string(robot_xml)
+  qpos = {}
+  for name in ("plain", "split", "halves"):
+    cfg = SimulationCfg(split_step=name != "plain", mujoco=MujocoCfg(timestep=0.01))
+    sim = Simulation(num_envs=2, cfg=cfg, model=model, device=device)
+    sim.data.ctrl[:] = 0.0
+    sim.data.qvel[:, 6:] = torch.tensor([1.0, -0.5], device=device)
+    sim.forward()
+    for _ in range(20):
+      if name == "halves":
+        sim.step2()
+        sim.step1()
+      else:
+        sim.step()
+    qpos[name] = sim.data.qpos.clone()
+
+  assert not torch.allclose(qpos["plain"][:, 2], torch.ones(2, device=device))
+  torch.testing.assert_close(qpos["split"], qpos["halves"], atol=1e-6, rtol=0)
+  torch.testing.assert_close(qpos["split"], qpos["plain"], atol=1e-5, rtol=0)
+
+
+def test_split_step_rejects_rk4():
+  with pytest.raises(ValueError, match="RK4"):
+    SimulationCfg(split_step=True, mujoco=MujocoCfg(integrator="rk4"))
+
+
+def test_jac_dot_matches_mujoco(robot_xml, device):
+  """jac_dot equals MuJoCo's mj_jacDot for every DOF."""
+  import warp as wp
+
+  from mjlab.sim import jac_dot
+
+  model = mujoco.MjModel.from_xml_string(robot_xml)
+  sim = Simulation(num_envs=2, cfg=SimulationCfg(), model=model, device=device)
+  rng = np.random.default_rng(0)
+  qvel = rng.normal(0.0, 1.0, (2, model.nv))
+  sim.data.qvel[:] = torch.tensor(qvel, dtype=torch.float32, device=device)
+  sim.data.qpos[:, 7:] = torch.tensor([0.3, 0.9], device=device)
+  sim.forward()
+
+  body = model.body("foot1").id
+  point = sim.data.xpos[:, body] + torch.tensor([0.05, 0.02, -0.03], device=device)
+  with wp.ScopedDevice(sim.wp_device):
+    jacp = wp.zeros((2, 3, model.nv), dtype=float)
+    jacr = wp.zeros((2, 3, model.nv), dtype=float)
+    point_wp = wp.from_torch(point.contiguous(), dtype=wp.vec3)
+    body_wp = wp.full(2, body, dtype=int)
+    jac_dot(sim.wp_model, sim.wp_data, jacp, jacr, point_wp, body_wp)
+
+  data = mujoco.MjData(model)
+  for world in range(2):
+    data.qpos[:] = sim.data.qpos[world].cpu().numpy()
+    data.qvel[:] = qvel[world]
+    mujoco.mj_forward(model, data)
+    want_p, want_r = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    mujoco.mj_jacDot(model, data, want_p, want_r, point[world].cpu().numpy(), body)
+    np.testing.assert_allclose(jacp.numpy()[world], want_p, atol=1e-4)
+    np.testing.assert_allclose(jacr.numpy()[world], want_r, atol=1e-4)
+    assert np.abs(want_p).max() > 0.1

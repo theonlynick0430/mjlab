@@ -1,3 +1,4 @@
+from mjlab.sim.jacobian import jac_dot as jac_dot
 from mjlab.sim.sim import MujocoCfg as MujocoCfg
 from mjlab.sim.sim import Simulation as Simulation
 from mjlab.sim.sim import SimulationCfg as SimulationCfg

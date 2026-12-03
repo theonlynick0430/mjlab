@@ -639,3 +639,26 @@ def test_terrain_indexing_with_spec_fn_geom(device):
 
   geom_ids = scene["terrain"].indexing.geom_ids.tolist()
   assert [model.geom(i).name for i in geom_ids] == ["terrain"]
+
+
+def test_reset_to_default_writes_default_state(initialized_scene):
+  """Selected envs return to the default root (plus origin) and joint state."""
+  scene, data = initialized_scene
+  robot = scene["robot"]
+  ids = torch.tensor([1, 3], device=scene.device)
+
+  data.qpos[:] += 0.5
+  data.qvel[:] = 1.0
+  moved = data.qpos.clone()
+  scene.reset_to_default(ids)
+
+  want = robot.data.default_root_state[ids].clone()
+  want[:, 0:3] += scene.env_origins[ids]
+  root_qpos = data.qpos[ids][:, robot.indexing.free_joint_q_adr]  # xpos needs a forward
+  torch.testing.assert_close(root_qpos, want[:, 0:7])
+  torch.testing.assert_close(robot.data.joint_pos[ids], robot.data.default_joint_pos[ids])
+  torch.testing.assert_close(robot.data.joint_vel[ids], robot.data.default_joint_vel[ids])
+  torch.testing.assert_close(data.qpos[[0, 2]], moved[[0, 2]])  # other envs untouched
+
+  scene.reset_to_default()  # None: all environments
+  torch.testing.assert_close(robot.data.joint_pos, robot.data.default_joint_pos)

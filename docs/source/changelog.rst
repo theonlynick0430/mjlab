@@ -17,6 +17,14 @@ Added
   kernels for Blackwell GPUs.
 - Added ``SimulationCfg.graph_conditional`` to toggle MuJoCo Warp's CUDA graph
   conditional nodes, which require CUDA 12.4 or newer.
+- Added ``SimulationCfg.split_step``: ``Simulation.step()`` runs ``step2`` then
+  ``step1``, so derived quantities (poses, mass matrix, bias forces) match
+  ``qpos`` / ``qvel`` after every step, as model-based torque controllers need.
+  ``Simulation.step1()`` and ``Simulation.step2()`` are public.
+- Added ``Scene.reset_to_default``, the logic of the ``reset_scene_to_default``
+  event, callable without an environment.
+- Added ``mjlab.sim.jac_dot``, the time derivative of a point Jacobian (the
+  counterpart of ``mujoco_warp.jac`` and MuJoCo's ``mj_jacDot``).
 - Added ``SimulationCfg.nccdmax`` to set the number of convex collision detection
   contacts allocated per world separately from ``nconmax``. Contribution by
   @bd-pmorais.
