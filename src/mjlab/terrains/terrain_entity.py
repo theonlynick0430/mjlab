@@ -367,15 +367,19 @@ class TerrainEntity(Entity):
   def _compute_env_origins_grid(
     self, num_envs: int, env_spacing: float
   ) -> torch.Tensor:
-    env_origins = torch.zeros(num_envs, 3, device=self._device)
-    num_rows = np.ceil(num_envs / int(np.sqrt(num_envs)))
-    num_cols = np.ceil(num_envs / num_rows)
-    ii, jj = torch.meshgrid(
-      torch.arange(num_rows, device=self._device),
-      torch.arange(num_cols, device=self._device),
-      indexing="ij",
-    )
-    env_origins[:, 0] = -(ii.flatten()[:num_envs] - (num_rows - 1) / 2) * env_spacing
-    env_origins[:, 1] = (jj.flatten()[:num_envs] - (num_cols - 1) / 2) * env_spacing
-    env_origins[:, 2] = 0.0
-    return env_origins
+    return grid_env_origins(num_envs, env_spacing, self._device)
+
+
+def grid_env_origins(num_envs: int, env_spacing: float, device: str) -> torch.Tensor:
+  """Environment origins (num_envs, 3) on a square grid centered on the world origin."""
+  env_origins = torch.zeros(num_envs, 3, device=device)
+  num_rows = np.ceil(num_envs / int(np.sqrt(num_envs)))
+  num_cols = np.ceil(num_envs / num_rows)
+  ii, jj = torch.meshgrid(
+    torch.arange(num_rows, device=device),
+    torch.arange(num_cols, device=device),
+    indexing="ij",
+  )
+  env_origins[:, 0] = -(ii.flatten()[:num_envs] - (num_rows - 1) / 2) * env_spacing
+  env_origins[:, 1] = (jj.flatten()[:num_envs] - (num_cols - 1) / 2) * env_spacing
+  return env_origins

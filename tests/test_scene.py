@@ -14,6 +14,7 @@ from mjlab.scene import Scene, SceneCfg
 from mjlab.sim.sim import Simulation, SimulationCfg
 from mjlab.sim.sim_data import WarpBridge
 from mjlab.terrains import TerrainEntityCfg
+from mjlab.terrains.terrain_entity import grid_env_origins
 
 # ============================================================================
 # Fixtures
@@ -303,7 +304,12 @@ def test_env_origins_without_terrain(initialized_scene):
 
   origins = scene.env_origins
   assert origins.shape == (4, 3)
-  assert torch.all(origins == 0)  # Default origins should be zeros.
+  # Without a terrain, environments sit on the env_spacing grid.
+  expected = grid_env_origins(4, scene.env_spacing, str(origins.device))
+  assert torch.equal(origins, expected)
+  assert torch.all(origins[:, 2] == 0)
+  if scene.env_spacing > 0:
+    assert torch.unique(origins[:, :2], dim=0).shape[0] == 4
 
 
 # ============================================================================

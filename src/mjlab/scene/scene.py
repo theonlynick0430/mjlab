@@ -15,7 +15,11 @@ from mjlab.entity.variants import VariantMetadata
 from mjlab.sensor import BuiltinSensor, RayCastSensor, Sensor, SensorCfg
 from mjlab.sensor.camera_sensor import CameraSensor
 from mjlab.sensor.sensor_context import SensorContext
-from mjlab.terrains.terrain_entity import TerrainEntity, TerrainEntityCfg
+from mjlab.terrains.terrain_entity import (
+  TerrainEntity,
+  TerrainEntityCfg,
+  grid_env_origins,
+)
 from mjlab.utils.spec import (
   attach_unprefixed,
   compile_spec,
@@ -177,8 +181,9 @@ class Scene:
     model: mjwarp.Model,
     data: mjwarp.Data,
   ):
-    self._default_env_origins = torch.zeros(
-      (self._cfg.num_envs, 3), device=self._device, dtype=torch.float32
+    # Without a terrain, environments still sit on the `env_spacing` grid.
+    self._default_env_origins = grid_env_origins(
+      self._cfg.num_envs, self._cfg.env_spacing, self._device
     )
     for ent in self._entities.values():
       ent.initialize(mj_model, model, data, self._device)
